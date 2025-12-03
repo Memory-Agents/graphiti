@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -22,7 +23,10 @@ class QueueService:
         self._graphiti_client: Any = None
 
     async def add_episode_task(
-        self, group_id: str, process_func: Callable[[], Awaitable[None]]
+        self,
+        group_id: str,
+        process_func: Callable[[], Awaitable[None]],
+        sync: bool = False,
     ) -> int:
         """Add an episode processing task to the queue.
 
@@ -44,7 +48,10 @@ class QueueService:
         if not self._queue_workers.get(group_id, False):
             asyncio.create_task(self._process_episode_queue(group_id))
 
-        return self._episode_queues[group_id].qsize()
+        if not sync:
+            return self._episode_queues[group_id].qsize()
+        while self._episode_queues[group_id].qsize() > 0:
+            time.sleep(0.1)
 
     async def _process_episode_queue(self, group_id: str) -> None:
         """Process episodes for a specific group_id sequentially.
@@ -72,12 +79,18 @@ class QueueService:
                     # Mark the task as done regardless of success/failure
                     self._episode_queues[group_id].task_done()
         except asyncio.CancelledError:
-            logger.info(f'Episode queue worker for group_id {group_id} was cancelled')
+            logger.info(
+                f'Episode queue worker for group_id {group_id} was cancelled'
+            )
         except Exception as e:
-            logger.error(f'Unexpected error in queue worker for group_id {group_id}: {str(e)}')
+            logger.error(
+                f'Unexpected error in queue worker for group_id {group_id}: {str(e)}'
+            )
         finally:
             self._queue_workers[group_id] = False
-            logger.info(f'Stopped episode queue worker for group_id: {group_id}')
+            logger.info(
+                f'Stopped episode queue worker for group_id: {group_id}'
+            )
 
     def get_queue_size(self, group_id: str) -> int:
         """Get the current queue size for a group_id."""
@@ -107,6 +120,7 @@ class QueueService:
         episode_type: Any,
         entity_types: Any,
         uuid: str | None,
+        sync: bool = False,
     ) -> int:
         """Add an episode for processing.
 
@@ -123,7 +137,9 @@ class QueueService:
             The position in the queue
         """
         if self._graphiti_client is None:
-            raise RuntimeError('Queue service not initialized. Call initialize() first.')
+            raise RuntimeError(
+                'Queue service not initialized. Call initialize() first.'
+            )
 
         async def process_episode():
             """Process the episode using the graphiti client."""
@@ -142,11 +158,15 @@ class QueueService:
                     uuid=uuid,
                 )
 
-                logger.info(f'Successfully processed episode {uuid} for group {group_id}')
+                logger.info(
+                    f'Successfully processed episode {uuid} for group {group_id}'
+                )
 
             except Exception as e:
-                logger.error(f'Failed to process episode {uuid} for group {group_id}: {str(e)}')
+                logger.error(
+                    f'Failed to process episode {uuid} for group {group_id}: {str(e)}'
+                )
                 raise
 
         # Use the existing add_episode_task method to queue the processing
-        return await self.add_episode_task(group_id, process_episode)
+        return await self.add_episode_task(group_id, process_episode, sync=sync)
